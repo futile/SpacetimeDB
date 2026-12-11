@@ -45,7 +45,7 @@ use spacetimedb_schema::{
     },
 };
 #[cfg(feature = "durability")]
-use spacetimedb_snapshot::{BoxedPendingSnapshot, DynSnapshotRepo, ReconstructedSnapshot};
+use spacetimedb_snapshot::{DynSnapshotRepo, PersistSnapshot, ReconstructedSnapshot};
 use spacetimedb_table::tiered::{TieredDatabaseStorage, TieredStorageConfig};
 use spacetimedb_table::{indexes::RowPointer, table::RowRef};
 use std::borrow::Cow;
@@ -305,7 +305,7 @@ impl Locking {
     #[cfg(feature = "durability")]
     pub async fn take_snapshot(&self, repo: &DynSnapshotRepo) -> Result<Option<TxOffset>> {
         if let Some(pending) = Self::take_snapshot_internal(&self.committed_state, repo)? {
-            return Ok(pending.persist().await.map(Some)?);
+            return Ok(pending.await.map(Some)?);
         }
 
         Ok(None)
@@ -334,7 +334,7 @@ impl Locking {
     pub fn take_snapshot_internal(
         committed_state: &RwLock<CommittedState>,
         repo: &DynSnapshotRepo,
-    ) -> Result<Option<BoxedPendingSnapshot>> {
+    ) -> Result<Option<PersistSnapshot>> {
         let mut committed_state = committed_state.write();
         let Some(tx_offset) = committed_state.next_tx_offset.checked_sub(1) else {
             return Ok(None);
