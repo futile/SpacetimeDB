@@ -5,7 +5,7 @@ use axum::response::{ErrorResponse, IntoResponse, Response};
 use axum::{Extension, Json};
 use http::StatusCode;
 use serde_json::{json, Value};
-use spacetimedb::auth::identity::ConnectionAuthCtx;
+use spacetimedb::auth::identity::{ConnectionAuthCtx, SpacetimeIdentityClaims};
 use spacetimedb::host::{FunctionArgs, ReducerOutcome};
 use spacetimedb::identity::Identity;
 use spacetimedb::messages::control_db::Database;
@@ -121,12 +121,14 @@ fn initialize_result(host_wide: bool) -> Value {
          `database` argument, either a name or an identity. Use list_databases to see the ones you \
          own, get_schema to see a database's tables and reducers, sql to query data, and call to \
          invoke a reducer. Reducers are the usual way to write, and SQL writes require ownership. \
-         Everything runs with your identity, exactly as over the HTTP API."
+         Everything runs with your identity, exactly as over the HTTP API, and whoami shows which \
+         identity that is."
     } else {
-        "Tools for the addressed SpacetimeDB database: ping, get_schema, sql, and call. \
+        "Tools for the addressed SpacetimeDB database: ping, whoami, get_schema, sql, and call. \
          Use get_schema to see its tables and reducers, sql to query data, and call to \
          invoke a reducer. Reducers are the usual way to write, and SQL writes require \
-         ownership. Everything runs with your identity, exactly as over the HTTP API."
+         ownership. Everything runs with your identity, exactly as over the HTTP API, and whoami \
+         shows which identity that is."
     };
     json!({
         "protocolVersion": PROTOCOL_VERSION,
@@ -187,6 +189,12 @@ fn tools_list(host_wide: bool) -> Value {
         "annotations": { "title": "Ping", "readOnlyHint": true, "destructiveHint": false, "openWorldHint": false }
     }));
     tools.push(json!({
+        "name": "whoami",
+        "description": "Show the identity the tools run as, with the issuer and subject of its token.",
+        "inputSchema": { "type": "object", "properties": {} },
+        "annotations": { "title": "Who am I", "readOnlyHint": true, "destructiveHint": false, "openWorldHint": false }
+    }));
+    tools.push(json!({
         "name": "get_schema",
         "description": "Get the schema for the database as JSON, including its typespace, tables, and reducers.",
         "inputSchema": input_schema(get_schema_properties, get_schema_required),
@@ -233,6 +241,7 @@ where
             Some(message) => format!("pong: {message}"),
             None => "pong".to_owned(),
         }),
+        "whoami" => whoami_json(&auth.claims),
         // offered only host-wide
         "list_databases" if scope.is_none() => tool_list_databases(ctx, auth.claims.identity).await,
         "get_schema" => tool_get_schema(ctx, target_database(&scope, arguments)?, addressed).await,
@@ -313,6 +322,15 @@ async fn execution_error_to_tool_result(err: ErrorResponse) -> Value {
         .filter(|body| !body.is_empty())
         .unwrap_or_else(|| format!("request failed with HTTP {status}"));
     json!({ "content": [ { "type": "text", "text": text } ], "isError": true })
+}
+
+fn whoami_json(claims: &SpacetimeIdentityClaims) -> axum::response::Result<String> {
+    serde_json::to_string(&json!({
+        "identity": claims.identity.to_hex().to_string(),
+        "issuer": claims.issuer,
+        "subject": claims.subject,
+    }))
+    .map_err(log_and_500)
 }
 
 fn owned_by(databases: Vec<Database>, caller: Identity) -> Vec<Database> {
@@ -464,7 +482,7 @@ mod tests {
             .iter()
             .map(|tool| tool["name"].as_str().unwrap())
             .collect();
-        assert_eq!(names, ["ping", "get_schema", "sql", "call"]);
+        assert_eq!(names, ["ping", "whoami", "get_schema", "sql", "call"]);
 
         let sql_tool = listed["tools"]
             .as_array()
@@ -522,7 +540,7 @@ mod tests {
         let listed = tools_list(true);
         let tools = listed["tools"].as_array().unwrap().clone();
         let names: Vec<&str> = tools.iter().map(|tool| tool["name"].as_str().unwrap()).collect();
-        assert_eq!(names, ["list_databases", "ping", "get_schema", "sql", "call"]);
+        assert_eq!(names, ["list_databases", "ping", "whoami", "get_schema", "sql", "call"]);
 
         let tool = |name: &str| tools.iter().find(|tool| tool["name"] == name).unwrap().clone();
 
@@ -542,6 +560,7 @@ mod tests {
         assert_eq!(tool("call")["inputSchema"]["required"], json!(["database", "reducer"]));
 
         assert!(tool("ping")["inputSchema"]["properties"]["database"].is_null());
+        assert!(tool("whoami")["inputSchema"]["properties"]["database"].is_null());
         assert!(tool("list_databases")["inputSchema"]["properties"]["database"].is_null());
 
         for tool in &tools {
@@ -663,6 +682,32 @@ mod tests {
         );
         assert!(reducer_args_json(Some(&json!({ "args": "nope" }))).is_err());
         assert!(reducer_args_json(Some(&json!({ "args": {} }))).is_err());
+    }
+
+    #[test]
+    fn whoami_reports_the_callers_claims() {
+        let claims = SpacetimeIdentityClaims {
+            identity: Identity::from_byte_array([9; 32]),
+            subject: "user-1".into(),
+            issuer: "http://localhost:3000".into(),
+            audience: Box::new([]),
+            iat: std::time::SystemTime::UNIX_EPOCH,
+            exp: None,
+            extra: None,
+        };
+
+        let json: Value = serde_json::from_str(&whoami_json(&claims).unwrap()).unwrap();
+        assert_eq!(
+            json["identity"],
+            Identity::from_byte_array([9; 32]).to_hex().to_string()
+        );
+        assert_eq!(json["issuer"], "http://localhost:3000");
+        assert_eq!(json["subject"], "user-1");
+        assert_eq!(
+            json.as_object().unwrap().len(),
+            3,
+            "no token material leaks into the result"
+        );
     }
 
     #[test]
