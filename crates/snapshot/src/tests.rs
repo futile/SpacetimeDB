@@ -49,7 +49,7 @@ fn snapshot_evicts_other_tables_to_load_pages() -> anyhow::Result<()> {
         .enable_io()
         .build()
         .unwrap()
-        .block_on(pending)?;
+        .block_on(async move { pending.await })?;
     let mut snapshot = repo.read_snapshot(0, &pool)?;
     assert_eq!(snapshot.tables.len(), 2);
     for (table, expected) in tables.iter().zip([11_u64, 22_u64]) {

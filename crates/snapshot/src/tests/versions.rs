@@ -411,7 +411,7 @@ fn v0_parent_hardlink_rejects_an_occupied_object_path() -> anyhow::Result<()> {
     fs::write(&path, b"wrong object")?;
 
     let error = writable
-        .write_snapshot_object(tiered::SnapshotObject::Memory(object))
+        .write_snapshot_object(&tiered::SnapshotObject::Memory(object))
         .unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
     assert_eq!(fs::read(path)?, b"wrong object");
@@ -443,7 +443,7 @@ fn v1_records_metadata_and_counts_only_captured_blob_references() -> anyhow::Res
         .enable_io()
         .build()
         .unwrap()
-        .block_on(pending)?;
+        .block_on(async move { pending.await })?;
     let (manifest, _) = Snapshot::read_from_file(&root.snapshot_dir(OFFSET).snapshot_file(OFFSET))?;
     let Snapshot::V1(manifest) = manifest else {
         unreachable!("V1 is the current write version");
